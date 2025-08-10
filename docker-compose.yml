@@ -1,0 +1,130 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: crawlerfleet_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password123}
+      POSTGRES_DB: ${POSTGRES_DB:-crawlerfleet_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-crawlerfleet_dev}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - crawlerfleet_network
+
+  # Redis for job queue and caching
+  redis:
+    image: redis:7-alpine
+    container_name: crawlerfleet_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - crawlerfleet_network
+
+  # pgAdmin for database management (development profile)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: crawlerfleet_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@crawlerfleet.local
+      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - development
+    networks:
+      - crawlerfleet_network
+
+  # Redis Commander for Redis management (development profile)
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: crawlerfleet_redis_commander
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      redis:
+        condition: service_healthy
+    profiles:
+      - development
+    networks:
+      - crawlerfleet_network
+
+  # API Service
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: crawlerfleet_api
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password123}@postgres:5432/${POSTGRES_DB:-crawlerfleet_dev}
+      - REDIS_URL=redis://redis:6379/0
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - API_DEBUG=true
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - crawlerfleet_network
+    profiles:
+      - api
+
+  # Scraper Service
+  scraper:
+    build:
+      context: ./scraper
+      dockerfile: Dockerfile
+    container_name: crawlerfleet_scraper
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password123}@postgres:5432/${POSTGRES_DB:-crawlerfleet_dev}
+      - REDIS_URL=redis://redis:6379/0
+      - SCRAPER_SCHEDULE=${SCRAPER_SCHEDULE:-0 */6 * * *}
+      - SCRAPER_TIMEOUT=${SCRAPER_TIMEOUT:-30}
+      - SCRAPER_MAX_CONCURRENT=${SCRAPER_MAX_CONCURRENT:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - crawlerfleet_network
+    profiles:
+      - scraper
+
+volumes:
+  postgres_data:
+  redis_data:
+  pgadmin_data:
+
+networks:
+  crawlerfleet_network:
+    driver: bridge
